@@ -5,3 +5,8 @@ edition = "2024"
 
 [dependencies]
 unicode-ident = "1"
+
+
+[[bench]]
+name = "interpreter_bench"
+harness = false

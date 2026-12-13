@@ -1,0 +1,4 @@
+stage,iterations,total_ns,ns_per_operation,operations_per_second
+Lexer,10000,26296311,2629.63,380281.48
+Parser,10000,52834002,5283.40,189272.05
+Interpreter,10000,20958149,2095.81,477141.37
