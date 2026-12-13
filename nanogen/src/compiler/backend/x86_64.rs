@@ -182,7 +182,7 @@ impl X86_64Backend {
             writeln!(output, "    sub rsp, {}", frame_size).unwrap();
         }
 
-        for instruction in &program.instructions {
+        for (index, instruction) in program.instructions.iter().enumerate() {
             match instruction {
                 Instruction::LoadConst(IRConstant::Int(value)) => {
                     writeln!(output, "    mov rax, {}", value).unwrap();
@@ -215,9 +215,61 @@ impl X86_64Backend {
                         "+" => writeln!(output, "    add rax, rbx").unwrap(),
                         "-" => writeln!(output, "    sub rax, rbx").unwrap(),
                         "*" => writeln!(output, "    imul rax, rbx").unwrap(),
-                        "/" => {
+
+                        "**" => {
+                            writeln!(output, "    test rbx, rbx").unwrap();
+                            writeln!(output, "    js .L_power_invalid_{}", index).unwrap();
+
+                            // Result starts at 1.
+                            writeln!(output, "    mov rcx, 1").unwrap();
+                            writeln!(output, ".L_power_loop_{}:", index).unwrap();
+                            writeln!(output, "    test rbx, rbx").unwrap();
+                            writeln!(output, "    jz .L_power_done_{}", index).unwrap();
+                            writeln!(output, "    imul rcx, rax").unwrap();
+                            writeln!(output, "    jo .L_arithmetic_overflow").unwrap();
+                            writeln!(output, "    dec rbx").unwrap();
+                            writeln!(output, "    jmp .L_power_loop_{}", index).unwrap();
+                            writeln!(output, ".L_power_done_{}:", index).unwrap();
+                            writeln!(output, "    mov rax, rcx").unwrap();
+                            writeln!(output, "    jmp .L_power_end_{}", index).unwrap();
+
+                            writeln!(output, ".L_power_invalid_{}:", index).unwrap();
+                            writeln!(output, "    xor eax, eax").unwrap();
+                            writeln!(output, "    mov rsp, rbp").unwrap();
+                            writeln!(output, "    pop rbp").unwrap();
+                            writeln!(output, "    ret").unwrap();
+
+                            writeln!(output, ".L_power_end_{}:", index).unwrap();
+                        }
+
+                        "/" | "//" | "%" => {
+                            writeln!(output, "    test rbx, rbx").unwrap();
+                            writeln!(output, "    jz .L_arithmetic_div_zero").unwrap();
+
+                            if op == "//" {
+                                writeln!(output, "    mov rcx, rax").unwrap();
+                            }
+
                             writeln!(output, "    cqo").unwrap();
                             writeln!(output, "    idiv rbx").unwrap();
+
+                            match op.as_str() {
+                                "//" => {
+                                    // Floor division: truncating quotient minus one
+                                    // when remainder is nonzero and signs differ.
+                                    writeln!(output, "    test rdx, rdx").unwrap();
+                                    writeln!(output, "    jz .L_floor_done_{}", index).unwrap();
+                                    writeln!(output, "    xor rcx, rbx").unwrap();
+                                    writeln!(output, "    test rcx, rcx").unwrap();
+                                    writeln!(output, "    jns .L_floor_done_{}", index).unwrap();
+                                    writeln!(output, "    dec rax").unwrap();
+                                    writeln!(output, ".L_floor_done_{}:", index).unwrap();
+                                }
+                                "%" => {
+                                    writeln!(output, "    mov rax, rdx").unwrap();
+                                }
+                                _ => {}
+                            }
                         }
 
                         "==" | "!=" | "<" | ">" | "<=" | ">=" => {
@@ -280,6 +332,19 @@ impl X86_64Backend {
             writeln!(output, "    xor eax, eax").unwrap();
         }
 
+        writeln!(output, "    mov rsp, rbp").unwrap();
+        writeln!(output, "    pop rbp").unwrap();
+        writeln!(output, "    ret").unwrap();
+
+        // Shared arithmetic error handlers.
+        writeln!(output, ".L_arithmetic_overflow:").unwrap();
+        writeln!(output, "    mov eax, 2").unwrap();
+        writeln!(output, "    mov rsp, rbp").unwrap();
+        writeln!(output, "    pop rbp").unwrap();
+        writeln!(output, "    ret").unwrap();
+
+        writeln!(output, ".L_arithmetic_div_zero:").unwrap();
+        writeln!(output, "    mov eax, 1").unwrap();
         writeln!(output, "    mov rsp, rbp").unwrap();
         writeln!(output, "    pop rbp").unwrap();
         writeln!(output, "    ret").unwrap();

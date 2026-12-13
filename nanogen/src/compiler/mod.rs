@@ -1,5 +1,8 @@
 pub mod analysis;
 pub mod backend;
+pub mod diagnostics;
+pub mod semantic;
+pub mod source_diagnostics;
 pub mod ir {
     #[derive(Debug, Clone, PartialEq)]
     pub enum IRConstant {
@@ -37,6 +40,55 @@ pub mod ir {
         pub instructions: Vec<Instruction>,
         pub functions: Vec<IRFunction>,
     }
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum NumericType {
+    I64,
+    F64,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum NumericOperator {
+    Add,
+    Subtract,
+    Multiply,
+    Divide,
+    FloorDivide,
+    Modulo,
+    Power,
+}
+
+#[derive(Debug, Clone, PartialEq)]
+pub enum TypedInstruction {
+    LoadInt(i64),
+    LoadFloat(f64),
+
+    Convert {
+        from: NumericType,
+        to: NumericType,
+    },
+
+    NumericBinary {
+        operator: NumericOperator,
+        operand_type: NumericType,
+    },
+}
+
+#[derive(Debug, Clone, PartialEq)]
+pub struct TypedIRProgram {
+    pub instructions: Vec<TypedInstruction>,
+}
+
+impl NumericType {
+    pub fn is_integer(self) -> bool {
+        matches!(self, Self::I64)
+    }
+
+    pub fn is_float(self) -> bool {
+        matches!(self, Self::F64)
+    }
+}
+
 }
 
 use crate::parser::{Expr, Stmt};
@@ -128,6 +180,11 @@ impl Compiler {
                 });
             }
 
+            Stmt::Global(_) | Stmt::Nonlocal(_) => {
+                // Scope declarations are semantic metadata.
+                // They do not emit standalone runtime instructions.
+            }
+
             Stmt::Return(value) => {
                 if let Some(expr) = value {
                     self.compile_expr(expr, output)?;
@@ -217,3 +274,5 @@ pub mod pipeline;
 pub mod validator;
 
 pub mod source_pipeline;
+
+pub mod typed_lowering;

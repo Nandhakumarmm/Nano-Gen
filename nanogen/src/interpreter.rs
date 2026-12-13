@@ -1,8 +1,11 @@
-
-use std::collections::HashMap;
+use std::cell::RefCell;
+use std::collections::{HashMap, HashSet};
 use std::fmt;
+use std::rc::Rc;
 
 use crate::parser::{Expr, Stmt};
+
+type EnvRef = Rc<RefCell<Environment>>;
 
 #[derive(Debug, Clone)]
 pub enum Value {
@@ -29,6 +32,25 @@ impl fmt::Display for Value {
 struct Function {
     params: Vec<String>,
     body: Vec<Stmt>,
+    closure: EnvRef,
+}
+
+#[derive(Default)]
+struct Environment {
+    values: HashMap<String, Value>,
+    functions: HashMap<String, Function>,
+    parent: Option<EnvRef>,
+    global_names: HashSet<String>,
+    nonlocal_names: HashSet<String>,
+}
+
+impl Environment {
+    fn new(parent: Option<EnvRef>) -> EnvRef {
+        Rc::new(RefCell::new(Self {
+            parent,
+            ..Self::default()
+        }))
+    }
 }
 
 enum Flow {
@@ -37,24 +59,22 @@ enum Flow {
 }
 
 pub struct Interpreter {
-    globals: HashMap<String, Value>,
-    functions: HashMap<String, Function>,
+    globals: EnvRef,
     output: Vec<String>,
 }
 
 impl Interpreter {
     pub fn new() -> Self {
         Self {
-            globals: HashMap::new(),
-            functions: HashMap::new(),
+            globals: Environment::new(None),
             output: Vec::new(),
         }
     }
 
     pub fn run(&mut self, program: &[Stmt]) -> Result<(), String> {
-        let mut scope = HashMap::new();
+        let global = self.globals.clone();
 
-        match self.execute_block(program, &mut scope)? {
+        match self.execute_block(program, &global)? {
             Flow::Continue => Ok(()),
             Flow::Return(_) => Err("return is not allowed at top level".into()),
         }
@@ -64,16 +84,142 @@ impl Interpreter {
         std::mem::take(&mut self.output)
     }
 
+    fn collect_declarations(
+        statements: &[Stmt],
+        global_names: &mut HashSet<String>,
+        nonlocal_names: &mut HashSet<String>,
+    ) {
+        for statement in statements {
+            match statement {
+                Stmt::Global(names) => {
+                    global_names.extend(names.iter().cloned());
+                }
+                Stmt::Nonlocal(names) => {
+                    nonlocal_names.extend(names.iter().cloned());
+                }
+                Stmt::If { body, else_body, .. } => {
+                    Self::collect_declarations(
+                        body,
+                        global_names,
+                        nonlocal_names,
+                    );
+                    Self::collect_declarations(
+                        else_body,
+                        global_names,
+                        nonlocal_names,
+                    );
+                }
+                Stmt::Function { .. } => {}
+                _ => {}
+            }
+        }
+    }
+
+    fn lookup_variable(
+        scope: &EnvRef,
+        name: &str,
+    ) -> Option<Value> {
+        let (value, parent) = {
+            let env = scope.borrow();
+            (env.values.get(name).cloned(), env.parent.clone())
+        };
+
+        if value.is_some() {
+            return value;
+        }
+
+        parent.and_then(|p| Self::lookup_variable(&p, name))
+    }
+
+    fn find_nonlocal_scope(
+        scope: &EnvRef,
+        name: &str,
+    ) -> Option<EnvRef> {
+        let parent = scope.borrow().parent.clone()?;
+
+        let mut current = Some(parent);
+
+        while let Some(env_ref) = current {
+            let (found, next) = {
+                let env = env_ref.borrow();
+                (
+                    env.values.contains_key(name),
+                    env.parent.clone(),
+                )
+            };
+
+            if found {
+                return Some(env_ref);
+            }
+
+            current = next;
+        }
+
+        None
+    }
+
+    fn assign(
+        &self,
+        scope: &EnvRef,
+        name: String,
+        value: Value,
+    ) -> Result<(), String> {
+        let (is_global, is_nonlocal) = {
+            let env = scope.borrow();
+            (
+                env.global_names.contains(&name),
+                env.nonlocal_names.contains(&name),
+            )
+        };
+
+        if is_global {
+            self.globals.borrow_mut().values.insert(name, value);
+            return Ok(());
+        }
+
+        if is_nonlocal {
+            let target = Self::find_nonlocal_scope(scope, &name)
+                .ok_or_else(|| {
+                    format!("No binding for nonlocal variable: {name}")
+                })?;
+
+            target.borrow_mut().values.insert(name, value);
+            return Ok(());
+        }
+
+        scope.borrow_mut().values.insert(name, value);
+        Ok(())
+    }
+
+    fn lookup_function(
+        scope: &EnvRef,
+        name: &str,
+    ) -> Option<Function> {
+        let (function, parent) = {
+            let env = scope.borrow();
+            (
+                env.functions.get(name).cloned(),
+                env.parent.clone(),
+            )
+        };
+
+        if function.is_some() {
+            return function;
+        }
+
+        parent.and_then(|p| Self::lookup_function(&p, name))
+    }
+
     fn execute_block(
         &mut self,
         statements: &[Stmt],
-        scope: &mut HashMap<String, Value>,
+        scope: &EnvRef,
     ) -> Result<Flow, String> {
         for statement in statements {
             match statement {
                 Stmt::Assignment { name, value } => {
                     let result = self.evaluate(value, scope)?;
-                    scope.insert(name.clone(), result);
+                    self.assign(scope, name.clone(), result)?;
                 }
 
                 Stmt::Expression(expr) => {
@@ -87,28 +233,31 @@ impl Interpreter {
                 } => {
                     let condition = self.evaluate(condition, scope)?;
 
-                    if self.is_truthy(&condition) {
-                        match self.execute_block(body, scope)? {
-                            Flow::Continue => {}
-                            result @ Flow::Return(_) => return Ok(result),
-                        }
+                    let selected = if self.is_truthy(&condition) {
+                        body
                     } else {
-                        match self.execute_block(else_body, scope)? {
-                            Flow::Continue => {}
-                            result @ Flow::Return(_) => return Ok(result),
-                        }
+                        else_body
+                    };
+
+                    match self.execute_block(selected, scope)? {
+                        Flow::Continue => {}
+                        result @ Flow::Return(_) => return Ok(result),
                     }
                 }
 
                 Stmt::Function { name, params, body } => {
-                    self.functions.insert(
-                        name.clone(),
-                        Function {
-                            params: params.clone(),
-                            body: body.clone(),
-                        },
-                    );
+                    let function = Function {
+                        params: params.clone(),
+                        body: body.clone(),
+                        closure: scope.clone(),
+                    };
+
+                    scope.borrow_mut()
+                        .functions
+                        .insert(name.clone(), function);
                 }
+
+                Stmt::Global(_) | Stmt::Nonlocal(_) => {}
 
                 Stmt::Return(expression) => {
                     let value = match expression {
@@ -124,10 +273,77 @@ impl Interpreter {
         Ok(Flow::Continue)
     }
 
+    fn call_function(
+        &mut self,
+        function: Function,
+        values: Vec<Value>,
+        name: &str,
+    ) -> Result<Value, String> {
+        if function.params.len() != values.len() {
+            return Err(format!(
+                "Function '{}' expects {} arguments, got {}",
+                name,
+                function.params.len(),
+                values.len()
+            ));
+        }
+
+        let local = Environment::new(Some(function.closure));
+
+        {
+            let mut env = local.borrow_mut();
+
+            for (param, value) in function.params.iter().zip(values) {
+                env.values.insert(param.clone(), value);
+            }
+        }
+
+        let mut global_names = std::collections::HashSet::new();
+        let mut nonlocal_names = std::collections::HashSet::new();
+
+        Self::collect_declarations(
+            &function.body,
+            &mut global_names,
+            &mut nonlocal_names,
+        );
+
+        {
+            let mut env = local.borrow_mut();
+            env.global_names = global_names;
+            env.nonlocal_names = nonlocal_names;
+        }
+
+        {
+            let env = local.borrow();
+
+            for name in &env.global_names {
+                if env.nonlocal_names.contains(name) {
+                    return Err(format!(
+                        "Name '{}' declared as both global and nonlocal",
+                        name
+                    ));
+                }
+            }
+
+            for name in &env.nonlocal_names {
+                if Self::find_nonlocal_scope(&local, name).is_none() {
+                    return Err(format!(
+                        "No binding for nonlocal variable: {name}"
+                    ));
+                }
+            }
+        }
+
+        match self.execute_block(&function.body, &local)? {
+            Flow::Continue => Ok(Value::None),
+            Flow::Return(value) => Ok(value),
+        }
+    }
+
     fn evaluate(
         &mut self,
         expr: &Expr,
-        scope: &mut HashMap<String, Value>,
+        scope: &EnvRef,
     ) -> Result<Value, String> {
         match expr {
             Expr::Number(number) => {
@@ -141,15 +357,11 @@ impl Interpreter {
             }
 
             Expr::String(value) => Ok(Value::String(value.clone())),
-
             Expr::Boolean(value) => Ok(Value::Bool(*value)),
-
             Expr::None => Ok(Value::None),
 
             Expr::Identifier(name) => {
-                scope.get(name)
-                    .or_else(|| self.globals.get(name))
-                    .cloned()
+                Self::lookup_variable(scope, name)
                     .ok_or_else(|| format!("Undefined variable: {name}"))
             }
 
@@ -162,11 +374,9 @@ impl Interpreter {
                         Value::Float(v) => Ok(Value::Float(-v)),
                         _ => Err("Unary '-' requires a number".into()),
                     },
-
                     "!" | "not" => {
                         Ok(Value::Bool(!self.is_truthy(&value)))
                     }
-
                     _ => Err(format!("Unknown unary operator: {op}")),
                 }
             }
@@ -214,28 +424,10 @@ impl Interpreter {
                     return Ok(Value::None);
                 }
 
-                let function = self.functions.get(name)
-                    .cloned()
+                let function = Self::lookup_function(scope, name)
                     .ok_or_else(|| format!("Undefined function: {name}"))?;
 
-                if function.params.len() != values.len() {
-                    return Err(format!(
-                        "Function '{name}' expects {} arguments, got {}",
-                        function.params.len(),
-                        values.len()
-                    ));
-                }
-
-                let mut local_scope = HashMap::new();
-
-                for (param, value) in function.params.iter().zip(values) {
-                    local_scope.insert(param.clone(), value);
-                }
-
-                match self.execute_block(&function.body, &mut local_scope)? {
-                    Flow::Continue => Ok(Value::None),
-                    Flow::Return(value) => Ok(value),
-                }
+                self.call_function(function, values, name)
             }
         }
     }
@@ -254,7 +446,7 @@ impl Interpreter {
                 _ => self.numeric_operation(left, op, right),
             },
 
-            "-" | "*" | "/" | "%" => {
+            "-" | "*" | "/" | "%" | "//" | "**" => {
                 self.numeric_operation(left, op, right)
             }
 
@@ -289,12 +481,15 @@ impl Interpreter {
         match (&left, &right) {
             (Value::Int(a), Value::Int(b)) => {
                 let result = match op {
-                    "+" => Value::Int(a.checked_add(*b)
-                        .ok_or("Integer overflow")?),
-                    "-" => Value::Int(a.checked_sub(*b)
-                        .ok_or("Integer overflow")?),
-                    "*" => Value::Int(a.checked_mul(*b)
-                        .ok_or("Integer overflow")?),
+                    "+" => Value::Int(
+                        a.checked_add(*b).ok_or("Integer overflow")?
+                    ),
+                    "-" => Value::Int(
+                        a.checked_sub(*b).ok_or("Integer overflow")?
+                    ),
+                    "*" => Value::Int(
+                        a.checked_mul(*b).ok_or("Integer overflow")?
+                    ),
                     "/" => {
                         if *b == 0 {
                             return Err("Division by zero".into());
@@ -311,6 +506,31 @@ impl Interpreter {
                         }
                         Value::Int(a % b)
                     }
+                    "//" => {
+                        if *b == 0 {
+                            return Err("Floor division by zero".into());
+                        }
+                        let quotient = (*a as f64 / *b as f64).floor();
+                        if !quotient.is_finite()
+                            || quotient < i64::MIN as f64
+                            || quotient >= 9223372036854775808.0
+                        {
+                            return Err("Integer overflow".into());
+                        }
+                        Value::Int(quotient as i64)
+                    }
+                    "**" => {
+                        if *b >= 0 {
+                            let exponent = u32::try_from(*b)
+                                .map_err(|_| "Exponent out of range")?;
+                            Value::Int(
+                                a.checked_pow(exponent)
+                                    .ok_or("Integer overflow")?
+                            )
+                        } else {
+                            Value::Float((*a as f64).powf(*b as f64))
+                        }
+                    }
                     _ => return Err(format!("Invalid operator: {op}")),
                 };
 
@@ -321,7 +541,7 @@ impl Interpreter {
                 let a = self.to_number(&left)?;
                 let b = self.to_number(&right)?;
 
-                if (op == "/" || op == "%") && b == 0.0 {
+                if (op == "/" || op == "%" || op == "//") && b == 0.0 {
                     return Err("Division by zero".into());
                 }
 
@@ -331,6 +551,8 @@ impl Interpreter {
                     "*" => a * b,
                     "/" => a / b,
                     "%" => a % b,
+                    "//" => (a / b).floor(),
+                    "**" => a.powf(b),
                     _ => return Err(format!("Invalid operator: {op}")),
                 };
 

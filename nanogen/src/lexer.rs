@@ -1,3 +1,9 @@
+use crate::compiler::diagnostics::{
+    Diagnostic,
+    DiagnosticEngine,
+    DiagnosticLevel,
+    SourceLocation,
+};
 
 #[derive(Debug, PartialEq, Clone)]
 pub enum Token {
@@ -20,6 +26,20 @@ pub enum Token {
     Slash,
     Percent,
 
+    Power,
+    FloorDivide,
+
+    PlusAssign,
+    MinusAssign,
+    StarAssign,
+    SlashAssign,
+    PercentAssign,
+    PowerAssign,
+    FloorDivideAssign,
+
+    Increment,
+    Decrement,
+
     And,
     Or,
     Not,
@@ -39,44 +59,66 @@ fn is_keyword(name: &str) -> bool {
     matches!(
         name,
         "func" | "return" | "if" | "else" |
-        "for" | "in" | "true" | "false" | "none"
+        "for" | "in" | "true" | "false" | "none" |
+        "global" | "nonlocal"
     )
 }
 
-pub fn tokenize(source: &str) -> Result<Vec<Token>, String> {
+pub struct LexResult {
+    pub tokens: Vec<Token>,
+    pub diagnostics: DiagnosticEngine,
+}
+
+pub fn tokenize_with_diagnostics(source: &str, file: &str) -> LexResult {
     let mut tokens = Vec::new();
+    let mut diagnostics = DiagnosticEngine::new();
+
     let mut chars = source.chars().peekable();
 
+    let mut line = 1usize;
+    let mut column = 1usize;
+
     while let Some(&ch) = chars.peek() {
+        let start_column = column;
+
         match ch {
             ' ' | '\t' | '\r' => {
                 chars.next();
+                column += 1;
             }
 
             '\n' => {
                 chars.next();
                 tokens.push(Token::Newline);
+                line += 1;
+                column = 1;
             }
 
             '#' => {
-                // Ignore comment until newline
                 while let Some(c) = chars.next() {
                     if c == '\n' {
                         tokens.push(Token::Newline);
+                        line += 1;
+                        column = 1;
                         break;
                     }
+                    column += 1;
                 }
             }
 
             ';' => {
                 chars.next();
+                column += 1;
                 tokens.push(Token::Semicolon);
             }
 
             '=' => {
                 chars.next();
+                column += 1;
+
                 if chars.peek() == Some(&'=') {
                     chars.next();
+                    column += 1;
                     tokens.push(Token::Equal);
                 } else {
                     tokens.push(Token::Assign);
@@ -85,8 +127,11 @@ pub fn tokenize(source: &str) -> Result<Vec<Token>, String> {
 
             '!' => {
                 chars.next();
+                column += 1;
+
                 if chars.peek() == Some(&'=') {
                     chars.next();
+                    column += 1;
                     tokens.push(Token::NotEqual);
                 } else {
                     tokens.push(Token::Not);
@@ -95,8 +140,11 @@ pub fn tokenize(source: &str) -> Result<Vec<Token>, String> {
 
             '>' => {
                 chars.next();
+                column += 1;
+
                 if chars.peek() == Some(&'=') {
                     chars.next();
+                    column += 1;
                     tokens.push(Token::GreaterEqual);
                 } else {
                     tokens.push(Token::Greater);
@@ -105,86 +153,206 @@ pub fn tokenize(source: &str) -> Result<Vec<Token>, String> {
 
             '<' => {
                 chars.next();
+                column += 1;
+
                 if chars.peek() == Some(&'=') {
                     chars.next();
+                    column += 1;
                     tokens.push(Token::LessEqual);
                 } else {
                     tokens.push(Token::Less);
                 }
             }
 
-            '&' => {
-                chars.next();
-                if chars.next() == Some('&') {
-                    tokens.push(Token::And);
+            '&' | '|' => {
+                let operator = chars.next().unwrap();
+                column += 1;
+
+                if chars.peek() == Some(&operator) {
+                    chars.next();
+                    column += 1;
+
+                    if operator == '&' {
+                        tokens.push(Token::And);
+                    } else {
+                        tokens.push(Token::Or);
+                    }
                 } else {
-                    return Err("Expected &&".to_string());
+                    let expected = if operator == '&' { "&&" } else { "||" };
+
+                    diagnostics.emit(
+                        Diagnostic::new(
+                            DiagnosticLevel::Error,
+                            "L001",
+                            format!("Expected {}", expected),
+                        )
+                        .with_location(SourceLocation::new(
+                            file, line, start_column,
+                        )),
+                    );
                 }
             }
 
-            '|' => {
-                chars.next();
-                if chars.next() == Some('|') {
-                    tokens.push(Token::Or);
+            '+' => {
+                chars.next(); column += 1;
+                if chars.peek() == Some(&'=') {
+                    chars.next(); column += 1;
+                    tokens.push(Token::PlusAssign);
                 } else {
-                    return Err("Expected ||".to_string());
+                    tokens.push(Token::Plus);
+                }
+            }
+            '-' => {
+                chars.next(); column += 1;
+                if chars.peek() == Some(&'=') {
+                    chars.next(); column += 1;
+                    tokens.push(Token::MinusAssign);
+                } else {
+                    tokens.push(Token::Minus);
+                }
+            }
+            '*' => {
+                chars.next(); column += 1;
+                if chars.peek() == Some(&'*') {
+                    chars.next(); column += 1;
+                    if chars.peek() == Some(&'=') {
+                        chars.next(); column += 1;
+                        tokens.push(Token::PowerAssign);
+                    } else {
+                        tokens.push(Token::Power);
+                    }
+                } else if chars.peek() == Some(&'=') {
+                    chars.next(); column += 1;
+                    tokens.push(Token::StarAssign);
+                } else {
+                    tokens.push(Token::Star);
+                }
+            }
+            '/' => {
+                chars.next(); column += 1;
+                if chars.peek() == Some(&'/') {
+                    chars.next(); column += 1;
+                    if chars.peek() == Some(&'=') {
+                        chars.next(); column += 1;
+                        tokens.push(Token::FloorDivideAssign);
+                    } else {
+                        tokens.push(Token::FloorDivide);
+                    }
+                } else if chars.peek() == Some(&'=') {
+                    chars.next(); column += 1;
+                    tokens.push(Token::SlashAssign);
+                } else {
+                    tokens.push(Token::Slash);
+                }
+            }
+            '%' => {
+                chars.next(); column += 1;
+                if chars.peek() == Some(&'=') {
+                    chars.next(); column += 1;
+                    tokens.push(Token::PercentAssign);
+                } else {
+                    tokens.push(Token::Percent);
                 }
             }
 
-            '+' => { chars.next(); tokens.push(Token::Plus); }
-            '-' => { chars.next(); tokens.push(Token::Minus); }
-            '*' => { chars.next(); tokens.push(Token::Star); }
-            '/' => { chars.next(); tokens.push(Token::Slash); }
-            '%' => { chars.next(); tokens.push(Token::Percent); }
-
-            '(' => { chars.next(); tokens.push(Token::LParen); }
-            ')' => { chars.next(); tokens.push(Token::RParen); }
-            '{' => { chars.next(); tokens.push(Token::LBrace); }
-            '}' => { chars.next(); tokens.push(Token::RBrace); }
-            ',' => { chars.next(); tokens.push(Token::Comma); }
+            '(' => { chars.next(); column += 1; tokens.push(Token::LParen); }
+            ')' => { chars.next(); column += 1; tokens.push(Token::RParen); }
+            '{' => { chars.next(); column += 1; tokens.push(Token::LBrace); }
+            '}' => { chars.next(); column += 1; tokens.push(Token::RBrace); }
+            ',' => { chars.next(); column += 1; tokens.push(Token::Comma); }
 
             '"' | '\'' => {
                 let quote = chars.next().unwrap();
+                column += 1;
+
                 let mut value = String::new();
                 let mut closed = false;
 
                 while let Some(c) = chars.next() {
                     if c == quote {
+                        column += 1;
                         closed = true;
                         break;
                     }
 
                     if c == '\n' {
-                        return Err("Unterminated string literal".to_string());
+                        diagnostics.emit(
+                            Diagnostic::new(
+                                DiagnosticLevel::Error,
+                                "L002",
+                                "Unterminated string literal",
+                            )
+                            .with_location(SourceLocation::new(
+                                file, line, start_column,
+                            )),
+                        );
+
+                        line += 1;
+                        column = 1;
+                        break;
                     }
 
                     if c == '\\' {
+                        column += 1;
+
                         match chars.next() {
-                            Some('n') => value.push('\n'),
-                            Some('t') => value.push('\t'),
-                            Some('r') => value.push('\r'),
-                            Some('\\') => value.push('\\'),
-                            Some('"') => value.push('"'),
-                            Some('\'') => value.push('\''),
+                            Some('n') => { value.push('\n'); column += 1; }
+                            Some('t') => { value.push('\t'); column += 1; }
+                            Some('r') => { value.push('\r'); column += 1; }
+                            Some('\\') => { value.push('\\'); column += 1; }
+                            Some('"') => { value.push('"'); column += 1; }
+                            Some('\'') => { value.push('\''); column += 1; }
+
                             Some(other) => {
-                                return Err(format!(
-                                    "Invalid escape sequence: \\{}", other
-                                ));
+                                column += 1;
+                                diagnostics.emit(
+                                    Diagnostic::new(
+                                        DiagnosticLevel::Error,
+                                        "L003",
+                                        format!("Invalid escape sequence: \\{}", other),
+                                    )
+                                    .with_location(SourceLocation::new(
+                                        file, line, column - 1,
+                                    )),
+                                );
                             }
+
                             None => {
-                                return Err("Incomplete escape sequence".to_string());
+                                diagnostics.emit(
+                                    Diagnostic::new(
+                                        DiagnosticLevel::Error,
+                                        "L004",
+                                        "Incomplete escape sequence",
+                                    )
+                                    .with_location(SourceLocation::new(
+                                        file, line, column,
+                                    )),
+                                );
+                                break;
                             }
                         }
                     } else {
                         value.push(c);
+                        column += 1;
                     }
                 }
 
-                if !closed {
-                    return Err("Unterminated string literal".to_string());
+                if !closed && !diagnostics.has_errors() {
+                    diagnostics.emit(
+                        Diagnostic::new(
+                            DiagnosticLevel::Error,
+                            "L002",
+                            "Unterminated string literal",
+                        )
+                        .with_location(SourceLocation::new(
+                            file, line, start_column,
+                        )),
+                    );
                 }
 
-                tokens.push(Token::String(value));
+                if closed {
+                    tokens.push(Token::String(value));
+                }
             }
 
             '0'..='9' => {
@@ -195,20 +363,31 @@ pub fn tokenize(source: &str) -> Result<Vec<Token>, String> {
                     if c.is_ascii_digit() {
                         number.push(c);
                         chars.next();
+                        column += 1;
                     } else if c == '.' && !has_dot {
                         has_dot = true;
                         number.push(c);
                         chars.next();
+                        column += 1;
                     } else {
                         break;
                     }
                 }
 
                 if number.ends_with('.') {
-                    return Err(format!("Invalid number: {}", number));
+                    diagnostics.emit(
+                        Diagnostic::new(
+                            DiagnosticLevel::Error,
+                            "L005",
+                            format!("Invalid number: {}", number),
+                        )
+                        .with_location(SourceLocation::new(
+                            file, line, start_column,
+                        )),
+                    );
+                } else {
+                    tokens.push(Token::Number(number));
                 }
-
-                tokens.push(Token::Number(number));
             }
 
             c if unicode_ident::is_xid_start(c) || c == '_' => {
@@ -218,6 +397,7 @@ pub fn tokenize(source: &str) -> Result<Vec<Token>, String> {
                     if unicode_ident::is_xid_continue(c) || c == '_' {
                         name.push(c);
                         chars.next();
+                        column += 1;
                     } else {
                         break;
                     }
@@ -231,14 +411,41 @@ pub fn tokenize(source: &str) -> Result<Vec<Token>, String> {
             }
 
             _ => {
-                return Err(format!(
-                    "Unexpected character: '{}' (U+{:04X})",
-                    ch, ch as u32
-                ));
+                chars.next();
+                column += 1;
+
+                diagnostics.emit(
+                    Diagnostic::new(
+                        DiagnosticLevel::Error,
+                        "L006",
+                        format!(
+                            "Unexpected character: '{}' (U+{:04X})",
+                            ch, ch as u32
+                        ),
+                    )
+                    .with_location(SourceLocation::new(
+                        file, line, start_column,
+                    )),
+                );
             }
         }
     }
 
     tokens.push(Token::Eof);
-    Ok(tokens)
+
+    LexResult {
+        tokens,
+        diagnostics,
+    }
+}
+
+// Backward-compatible API.
+pub fn tokenize(source: &str) -> Result<Vec<Token>, String> {
+    let result = tokenize_with_diagnostics(source, "<source>");
+
+    if result.diagnostics.has_errors() {
+        return Err(result.diagnostics.render());
+    }
+
+    Ok(result.tokens)
 }
