@@ -1,15 +1,11 @@
-
-mod lexer;
-mod parser;
-mod interpreter;
-
-use lexer::tokenize;
-use parser::Parser;
-use interpreter::Interpreter;
+use nanogen::lexer::tokenize;
+use nanogen::parser::Parser;
+use nanogen::interpreter::Interpreter;
 
 fn main() {
     let source = r#"
-A = 10; B = 20
+A = 10
+B = 20
 C = A + B * 2
 
 if C >= 50 {
