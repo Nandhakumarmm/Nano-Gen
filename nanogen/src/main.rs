@@ -44,5 +44,10 @@ print(D)
 
     if let Err(error) = interpreter.run(&program) {
         eprintln!("Interpreter Error: {error}");
+        return;
+    }
+
+    for line in interpreter.take_output() {
+        println!("{line}");
     }
 }

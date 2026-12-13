@@ -100,3 +100,69 @@ Result = 100 / 0
 
     assert!(execute(source).is_err());
 }
+
+
+fn execute_capture(source: &str) -> Result<Vec<String>, String> {
+    let tokens = tokenize(source)?;
+
+    let mut parser = Parser::new(tokens);
+    let program = parser.parse()?;
+
+    let mut interpreter = Interpreter::new();
+    interpreter.run(&program)?;
+
+    Ok(interpreter.take_output())
+}
+
+#[test]
+fn test_print_output_exact_match() {
+    let source = r#"
+A = 100
+B = 200
+print(A + B)
+"#;
+
+    let output = execute_capture(source).unwrap();
+
+    assert_eq!(output, vec!["300"]);
+}
+
+#[test]
+fn test_multiple_print_outputs() {
+    let source = r#"
+print("NanoGen")
+print(100)
+print(200)
+"#;
+
+    let output = execute_capture(source).unwrap();
+
+    assert_eq!(
+        output,
+        vec!["NanoGen", "100", "200"]
+    );
+}
+
+#[test]
+fn test_string_output() {
+    let source = r#"
+Name = "NanoGen"
+print("Hello", Name)
+"#;
+
+    let output = execute_capture(source).unwrap();
+
+    assert_eq!(output, vec!["Hello NanoGen"]);
+}
+
+#[test]
+fn test_float_output() {
+    let source = r#"
+Result = 10.5 + 2.5
+print(Result)
+"#;
+
+    let output = execute_capture(source).unwrap();
+
+    assert_eq!(output, vec!["13"]);
+}

@@ -39,6 +39,7 @@ enum Flow {
 pub struct Interpreter {
     globals: HashMap<String, Value>,
     functions: HashMap<String, Function>,
+    output: Vec<String>,
 }
 
 impl Interpreter {
@@ -46,6 +47,7 @@ impl Interpreter {
         Self {
             globals: HashMap::new(),
             functions: HashMap::new(),
+            output: Vec::new(),
         }
     }
 
@@ -56,6 +58,10 @@ impl Interpreter {
             Flow::Continue => Ok(()),
             Flow::Return(_) => Err("return is not allowed at top level".into()),
         }
+    }
+
+    pub fn take_output(&mut self) -> Vec<String> {
+        std::mem::take(&mut self.output)
     }
 
     fn execute_block(
@@ -198,13 +204,13 @@ impl Interpreter {
                 }
 
                 if name == "print" {
-                    for (index, value) in values.iter().enumerate() {
-                        if index > 0 {
-                            print!(" ");
-                        }
-                        print!("{value}");
-                    }
-                    println!();
+                    let line = values
+                        .iter()
+                        .map(|value| value.to_string())
+                        .collect::<Vec<_>>()
+                        .join(" ");
+
+                    self.output.push(line);
                     return Ok(Value::None);
                 }
 
